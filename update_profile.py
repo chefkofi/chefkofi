@@ -29,7 +29,7 @@ FIELDS = [  # (key, value); everything lowercase by design
     ("hobbies", "music production"),
 ]
 CONTACT = [("linkedin", "in/jkacquah")]
-STARS_SHOWN_FROM = 25  # below this, show past-year contributions instead of stars
+SHOW_FROM = 25  # stars and followers stay off the card until they reach this
 
 # ---------------------------------------------------------------- layout
 W = 60            # info column width in characters
@@ -68,18 +68,17 @@ def info_lines(s):
     out += [[], rule("contact")] + [kv(k, v, W) for k, v in CONTACT]
     out += [[], rule("github stats")]
     n = lambda k: f"{s[k]:,}" if isinstance(s[k], int) else str(s[k])
-    # left: repos, plus contributed-to only when there is any
-    left = kv("repos", n("repos"), 18)
-    if s["contributed"]:
-        left += [(" {", "dots"), ("contributed: ", "key"), (n("contributed"), "text"), ("}", "dots")]
-    # right: stars once they mean something, otherwise contributions in the past year
-    if isinstance(s["stars"], int) and s["stars"] >= STARS_SHOWN_FROM:
-        right_k, right_v = "stars", n("stars")
-    else:
-        right_k, right_v = "contributions (1y)", n("year")
-    used = sum(len(t) for t, _ in left) + 3
-    out.append(left + [(" | ", "dots")] + kv(right_k, right_v, W - used))
-    out.append(kv("commits", n("commits"), 30) + [(" | ", "dots")] + kv("followers", n("followers"), W - 33))
+    shown = lambda k: isinstance(s[k], int) and s[k] >= SHOW_FROM
+    # always: repos and commits. stars and followers join once they're worth showing.
+    cells = [("repos", n("repos")), ("commits", n("commits"))]
+    cells += [(k, n(k)) for k in ("stars", "followers") if shown(k)]
+    half = (W - 3) // 2
+    for i in range(0, len(cells), 2):
+        pair = cells[i:i + 2]
+        if len(pair) == 2:
+            out.append(kv(*pair[0], half) + [(" | ", "dots")] + kv(*pair[1], W - half - 3))
+        else:
+            out.append(kv(*pair[0], W))
     tail = f" ( {n('add')}++, {n('del')}-- )"
     out.append(kv("lines of code", n("loc"), W - len(tail))
                + [(" ( ", "dots"), (f"{n('add')}++", "add"), (", ", "dots"), (f"{n('del')}--", "dele"), (" )", "dots")])
@@ -132,13 +131,8 @@ def gql(query, variables, token):
 
 
 def fetch_stats(token):
-    u = gql("""query($login:String!){user(login:$login){id createdAt followers{totalCount}
-        contributionsCollection{contributionCalendar{totalContributions}}
-        repositoriesContributedTo(includeUserRepositories:false,
-          contributionTypes:[COMMIT,PULL_REQUEST,REPOSITORY]){totalCount}}}""", {"login": USER}, token)["user"]
-    s = dict(followers=u["followers"]["totalCount"], contributed=u["repositoriesContributedTo"]["totalCount"],
-             repos=0, stars=0, commits=0, add=0, dele=0,
-             year=u["contributionsCollection"]["contributionCalendar"]["totalContributions"])
+    u = gql("""query($login:String!){user(login:$login){id createdAt followers{totalCount}}}""", {"login": USER}, token)["user"]
+    s = dict(followers=u["followers"]["totalCount"], repos=0, stars=0, commits=0, add=0, dele=0)
 
     # commits: every year since the account was created, private ones included
     start = int(u["createdAt"][:4])
@@ -194,8 +188,7 @@ def loc(owner, name, author_id, token):
 if __name__ == "__main__":
     if "--offline" in sys.argv:
         # layout only: dashes, never made-up numbers
-        stats = {k: "-" for k in ("repos", "stars", "year", "commits", "followers", "add", "del", "loc")}
-        stats["contributed"] = 0
+        stats = {k: "-" for k in ("repos", "stars", "commits", "followers", "add", "del", "loc")}
     else:
         token = os.environ.get("ACCESS_TOKEN")
         if not token:
