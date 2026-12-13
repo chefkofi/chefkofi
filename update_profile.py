@@ -7,7 +7,6 @@ names are never printed or saved.
   ACCESS_TOKEN=... python update_profile.py            # live stats
   python update_profile.py --offline                  # placeholder stats, for layout work
 """
-import datetime as dt
 import json
 import os
 import sys
@@ -134,16 +133,8 @@ def fetch_stats(token):
     u = gql("""query($login:String!){user(login:$login){id createdAt followers{totalCount}}}""", {"login": USER}, token)["user"]
     s = dict(followers=u["followers"]["totalCount"], repos=0, stars=0, commits=0, add=0, dele=0)
 
-    # commits: every year since the account was created, private ones included
-    start = int(u["createdAt"][:4])
-    for year in range(start, dt.date.today().year + 1):
-        cc = gql("""query($login:String!,$from:DateTime!,$to:DateTime!){user(login:$login){
-            contributionsCollection(from:$from,to:$to){totalCommitContributions restrictedContributionsCount}}}""",
-                 {"login": USER, "from": f"{year}-01-01T00:00:00Z", "to": f"{year}-12-31T23:59:59Z"},
-                 token)["user"]["contributionsCollection"]
-        s["commits"] += cc["totalCommitContributions"] + cc["restrictedContributionsCount"]
-
-    # repos, stars, and lines added/deleted by me on each owned repo's default branch
+    # repos, stars, and my commits and lines added/deleted on each owned repo's default branch
+    # (counted from history: contributionsCollection reported far fewer commits than this)
     after = None
     while True:
         page = gql("""query($login:String!,$after:String){user(login:$login){
@@ -154,9 +145,10 @@ def fetch_stats(token):
         for repo in page["nodes"]:
             s["stars"] += repo["stargazerCount"]
             if not repo["isFork"]:
-                a, d = loc(repo["owner"]["login"], repo["name"], u["id"], token)
+                a, d, n = loc(repo["owner"]["login"], repo["name"], u["id"], token)
                 s["add"] += a
                 s["dele"] += d
+                s["commits"] += n
         if not page["pageInfo"]["hasNextPage"]:
             break
         after = page["pageInfo"]["endCursor"]
@@ -166,7 +158,7 @@ def fetch_stats(token):
 
 
 def loc(owner, name, author_id, token):
-    add = dele = 0
+    add = dele = count = 0
     after = None
     while True:
         r = gql("""query($o:String!,$n:String!,$id:ID!,$after:String){repository(owner:$o,name:$n){
@@ -175,13 +167,14 @@ def loc(owner, name, author_id, token):
                 {"o": owner, "n": name, "id": author_id, "after": after}, token)["repository"]
         ref = r and r["defaultBranchRef"]
         if not ref:  # empty repo
-            return add, dele
+            return add, dele, count
         h = ref["target"]["history"]
         for c in h["nodes"]:
+            count += 1
             add += c["additions"]
             dele += c["deletions"]
         if not h["pageInfo"]["hasNextPage"]:
-            return add, dele
+            return add, dele, count
         after = h["pageInfo"]["endCursor"]
 
 
